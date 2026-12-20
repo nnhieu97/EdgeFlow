@@ -1,0 +1,2 @@
+-keep class dev.rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
