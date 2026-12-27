@@ -158,11 +158,13 @@ class EdgeHandleTouchView(
                         vibrateHaptic(strong = false)
                     }
                 }
-                if (isLong != didCrossLong) {
-                    didCrossLong = isLong
+                if (isLong && !didCrossLong) {
+                    didCrossLong = true
                     if (activated && slotAction != GestureAction.NONE) {
                         vibrateHaptic(strong = true)
                     }
+                } else if (!isLong && didCrossLong) {
+                    didCrossLong = false
                 }
 
                 fluidView.updateGesture(

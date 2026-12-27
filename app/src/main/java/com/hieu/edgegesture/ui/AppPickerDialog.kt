@@ -10,6 +10,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -104,6 +105,7 @@ object AppPickerDialog {
         }
 
         val dialog = builder.show()
+        val positiveButton = if (multiSelect) dialog.getButton(AlertDialog.BUTTON_POSITIVE) else null
 
         class AppAdapter : RecyclerView.Adapter<AppAdapter.Holder>() {
             inner class Holder(
@@ -172,6 +174,7 @@ object AppPickerDialog {
                             selectedSet.add(item.packageName)
                         }
                         holder.check?.isChecked = item.packageName in selectedSet
+                        positiveButton?.text = "Lưu (${selectedSet.size})"
                     } else {
                         dialog.dismiss()
                         onSingle?.invoke(item)

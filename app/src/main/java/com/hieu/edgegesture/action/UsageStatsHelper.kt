@@ -29,7 +29,7 @@ object UsageStatsHelper {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    fun getCurrentForegroundPackage(context: Context, windowMs: Long = 60_000L): String? {
+    fun getCurrentForegroundPackage(context: Context, windowMs: Long = 30 * 60_000L): String? {
         if (!hasUsageAccess(context)) return null
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
         val now = System.currentTimeMillis()

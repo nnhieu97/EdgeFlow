@@ -77,9 +77,14 @@ class EdgeGestureService : Service(), OverlayActionHost {
         updateHandleVisibility()
     }
 
+    private var lastKnownForegroundPkg: String? = null
+    private var lastForegroundCheckMs = 0L
+
     private val exclusionCheckRunnable = object : Runnable {
         override fun run() {
             if (!prefs.autoHideExcludedApps || prefs.excludedPackages.isEmpty()) {
+                lastKnownForegroundPkg = null
+                lastForegroundCheckMs = 0L
                 if (isHiddenByExcludedApp) {
                     isHiddenByExcludedApp = false
                     updateHandleVisibility()
@@ -88,8 +93,18 @@ class EdgeGestureService : Service(), OverlayActionHost {
             }
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (pm.isInteractive && UsageStatsHelper.hasUsageAccess(this@EdgeGestureService)) {
-                val fg = UsageStatsHelper.getCurrentForegroundPackage(this@EdgeGestureService, windowMs = 20_000L)
-                val shouldHide = fg != null && fg in prefs.excludedPackages
+                val now = System.currentTimeMillis()
+                val windowMs = if (lastKnownForegroundPkg == null || lastForegroundCheckMs == 0L) {
+                    30 * 60_000L
+                } else {
+                    (now - lastForegroundCheckMs + 5_000L).coerceIn(10_000L, 60 * 60_000L)
+                }
+                lastForegroundCheckMs = now
+                val detected = UsageStatsHelper.getCurrentForegroundPackage(this@EdgeGestureService, windowMs = windowMs)
+                if (detected != null) {
+                    lastKnownForegroundPkg = detected
+                }
+                val shouldHide = lastKnownForegroundPkg != null && lastKnownForegroundPkg in prefs.excludedPackages
                 if (shouldHide != isHiddenByExcludedApp) {
                     isHiddenByExcludedApp = shouldHide
                     updateHandleVisibility()
@@ -289,9 +304,13 @@ class EdgeGestureService : Service(), OverlayActionHost {
         handler.removeCallbacks(exclusionCheckRunnable)
         if (prefs.autoHideExcludedApps && prefs.excludedPackages.isNotEmpty()) {
             handler.post(exclusionCheckRunnable)
-        } else if (isHiddenByExcludedApp) {
-            isHiddenByExcludedApp = false
-            updateHandleVisibility()
+        } else {
+            lastKnownForegroundPkg = null
+            lastForegroundCheckMs = 0L
+            if (isHiddenByExcludedApp) {
+                isHiddenByExcludedApp = false
+                updateHandleVisibility()
+            }
         }
     }
 
