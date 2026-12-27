@@ -1,0 +1,190 @@
+name: Build APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Loại APK cần build"
+        required: true
+        type: choice
+        default: release
+        options:
+          - release
+          - debug
+          - both
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Ensure Android SDK Platform 36
+        run: |
+          if [ ! -d "${ANDROID_HOME}/platforms/android-36" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare optional release keystore
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "${KEYSTORE_BASE64}" ]; then
+            missing=""
+            [ -z "${KEYSTORE_PASSWORD}" ] && missing="${missing} KEYSTORE_PASSWORD"
+            [ -z "${KEY_ALIAS}" ] && missing="${missing} KEY_ALIAS"
+            [ -z "${KEY_PASSWORD}" ] && missing="${missing} KEY_PASSWORD"
+            if [ -n "${missing}" ]; then
+              echo "::error::KEYSTORE_BASE64 đã được cấu hình nhưng thiếu các secret bắt buộc:${missing}"
+              exit 1
+            fi
+            keystore_path="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "${KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${keystore_path}"
+            echo "KEYSTORE_PATH=${keystore_path}" >> "${GITHUB_ENV}"
+            echo "mode=release" >> "${GITHUB_OUTPUT}"
+            echo "Đã kích hoạt ký APK bằng Release Keystore từ GitHub Secrets."
+          else
+            echo "mode=debug" >> "${GITHUB_OUTPUT}"
+            echo "::notice::Chưa cấu hình KEYSTORE_BASE64 — APK release sẽ tạm ký bằng debug keystore."
+          fi
+
+      - name: Determine Gradle tasks
+        id: tasks
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+        run: |
+          build_type="release"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_BUILD_TYPE}" ]; then
+            build_type="${INPUT_BUILD_TYPE}"
+          fi
+          case "${build_type}" in
+            debug)
+              echo "gradle_tasks=assembleDebug" >> "${GITHUB_OUTPUT}"
+              echo "has_release=false" >> "${GITHUB_OUTPUT}"
+              echo "has_debug=true" >> "${GITHUB_OUTPUT}"
+              ;;
+            both)
+              echo "gradle_tasks=assembleDebug assembleRelease" >> "${GITHUB_OUTPUT}"
+              echo "has_release=true" >> "${GITHUB_OUTPUT}"
+              echo "has_debug=true" >> "${GITHUB_OUTPUT}"
+              ;;
+            *)
+              echo "gradle_tasks=assembleRelease" >> "${GITHUB_OUTPUT}"
+              echo "has_release=true" >> "${GITHUB_OUTPUT}"
+              echo "has_debug=false" >> "${GITHUB_OUTPUT}"
+              ;;
+          esac
+
+      - name: Build APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon ${{ steps.tasks.outputs.gradle_tasks }}
+
+      - name: Write build summary
+        if: success()
+        env:
+          SIGNING_MODE: ${{ steps.keystore.outputs.mode }}
+          HAS_RELEASE: ${{ steps.tasks.outputs.has_release }}
+          HAS_DEBUG: ${{ steps.tasks.outputs.has_debug }}
+        run: |
+          {
+            echo "## EdgeFlow APK Build"
+            echo ""
+            echo "- **Chữ ký release**: \`${SIGNING_MODE}\`"
+            if [ "${HAS_RELEASE}" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+              size="$(du -h app/build/outputs/apk/release/app-release.apk | cut -f1)"
+              echo "- **Release APK**: \`app-release.apk\` (${size})"
+            fi
+            if [ "${HAS_DEBUG}" = "true" ] && [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+              size="$(du -h app/build/outputs/apk/debug/app-debug.apk | cut -f1)"
+              echo "- **Debug APK**: \`app-debug.apk\` (${size})"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Release APK artifact
+        if: steps.tasks.outputs.has_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: edgeflow-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Debug APK artifact
+        if: steps.tasks.outputs.has_debug == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: edgeflow-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove temporary keystore
+        if: always() && env.KEYSTORE_PATH != ''
+        run: rm -f "${KEYSTORE_PATH}"
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Release APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: edgeflow-release-apk
+          path: dist
+
+      - name: Rename APK with version tag
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -f dist/app-release.apk ]; then
+            mv dist/app-release.apk "dist/EdgeFlow-${TAG_NAME}.apk"
+          fi
+          ls -lh dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true

@@ -19,3 +19,19 @@ Yêu cầu JDK 17+ và Android SDK (`compileSdk 36`, `minSdk 33`):
 ```
 
 File APK đầu ra: `app/build/outputs/apk/release/app-release.apk`.
+
+## Tự động build APK bằng GitHub Actions
+Workflow [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) tự động build APK trên cloud:
+- **Push / Pull Request vào `main`**: Tự build `app-release.apk` và tải về tại tab **Actions → chọn lần chạy → Artifacts** (`edgeflow-release-apk`).
+- **Chạy thủ công (`Run workflow`)**: Chọn build `release`, `debug` hoặc `both`.
+- **Phát hành Release tự động**: Khi push tag có tiền tố `v` (ví dụ `git tag v1.0.1 && git push origin v1.0.1`), workflow tự tạo GitHub Release và đính kèm file `EdgeFlow-v1.0.1.apk`.
+
+### Tuỳ chọn ký APK bằng Release Keystore (GitHub Secrets)
+Nếu không cấu hình Secrets, bản `release` sẽ tự fallback sang `debug` keystore như khi build máy cá nhân. Để ký cố định (cài đè cập nhật không lỗi chữ ký), thêm 4 secret tại **Settings → Secrets and variables → Actions**:
+- `KEYSTORE_BASE64`: Nội dung file `.jks` / `.keystore` đã mã hoá base64 (`base64 -w 0 release.keystore` trên Linux hoặc `base64 -i release.keystore | tr -d '\n'` trên macOS).
+- `KEYSTORE_PASSWORD`: Mật khẩu keystore.
+- `KEY_ALIAS`: Tên alias của key.
+- `KEY_PASSWORD`: Mật khẩu key.
+
+Khi build local có keystore riêng, có thể truyền cùng các biến môi trường `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+
