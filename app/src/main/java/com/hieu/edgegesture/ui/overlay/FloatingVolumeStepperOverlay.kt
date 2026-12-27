@@ -16,28 +16,36 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
+import android.widget.Toast
 import androidx.core.content.ContextCompat
+import com.hieu.edgegesture.R
+import com.hieu.edgegesture.action.ShizukuHelper
 import com.hieu.edgegesture.data.GesturePrefs
 import com.hieu.edgegesture.model.EdgeSide
 import com.hieu.edgegesture.model.IndicatorTheme
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Standalone ColorOS 16-styled glass volume capsule aligned horizontally with the system
- * volume slider (~10dp from screen edge) and placed lower for one-handed thumb scrubbing.
+ * volume slider (~10dp from screen edge) and placed lower for one-handed thumb scrubbing,
+ * paired with a matching circular glass gear button to jump to Sound & Vibration settings.
  */
 class FloatingVolumeStepperOverlay(
     private val context: Context,
@@ -53,7 +61,6 @@ class FloatingVolumeStepperOverlay(
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
 
-    private val systemVolumeOverlay = FloatingSystemVolumeOverlay(context, windowManager, prefs)
     private var barView: ColorOsVolumePillView? = null
     private var volumeReceiverRegistered = false
     private var lastInteractionMs = 0L
@@ -71,6 +78,15 @@ class FloatingVolumeStepperOverlay(
     }
 
     private val delayedSyncRunnable = Runnable { barView?.syncFromSystem(animated = true) }
+
+    private val delayedScrollRunnable = Runnable {
+        if (!prefs.shizukuModeEnabled || !ShizukuHelper.hasPermission()) return@Runnable
+        val dm = context.resources.displayMetrics
+        val cx = (dm.widthPixels * 0.5f).roundToInt()
+        val startY = (dm.heightPixels * 0.62f).roundToInt()
+        val endY = (dm.heightPixels * 0.36f).roundToInt()
+        ShizukuHelper.runCommand(context, "input swipe $cx $startY $cx $endY 240")
+    }
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -94,24 +110,22 @@ class FloatingVolumeStepperOverlay(
     }
 
     fun dismissAll() {
+        handler.removeCallbacks(delayedScrollRunnable)
         dismiss()
-        systemVolumeOverlay.dismiss(immediate = true)
     }
 
     fun show(side: EdgeSide, @Suppress("UNUSED_PARAMETER") anchorY: Float) {
-        systemVolumeOverlay.dismiss(immediate = true)
-
         val density = context.resources.displayMetrics.density
         val screenH = context.resources.displayMetrics.heightPixels
 
         val pillW = (48f * density).toInt()
-        val pillH = (158f * density).toInt()
+        val pillH = (148f * density).toInt()
         val gapPx = (8f * density).toInt()
-        val moreH = (32f * density).toInt()
+        val gearSize = (42f * density).toInt()
         val edgePad = (10f * density).toInt()
-        val vPad = (6f * density).toInt()
+        val vPad = (8f * density).toInt()
         val winW = pillW + edgePad * 2
-        val winH = pillH + gapPx + moreH + vPad * 2
+        val winH = pillH + gapPx + gearSize + vPad * 2
 
         val marginY = (32f * density).toInt()
         val targetCenterY = (screenH * prefs.volumeBarYPercent).toInt()
@@ -142,22 +156,23 @@ class FloatingVolumeStepperOverlay(
             vPadPx = vPad.toFloat(),
             pillHeightPx = pillH.toFloat(),
             gapPx = gapPx.toFloat(),
-            moreHeightPx = moreH.toFloat(),
+            gearSizePx = gearSize.toFloat(),
             onOutsideTouch = { dismiss() },
-            onMoreClick = {
+            onSettingsClick = {
                 dismiss()
-                systemVolumeOverlay.show()
+                openSoundAndVibrationSettings()
             },
         )
 
         view.alpha = 0f
-        view.scaleX = 0.88f
-        view.scaleY = 0.88f
+        view.scaleX = 0.90f
+        view.scaleY = 0.90f
         view.animate()
             .alpha(1f)
             .scaleX(1f)
             .scaleY(1f)
-            .setDuration(165L)
+            .setInterpolator(PathInterpolator(0.22f, 1f, 0.36f, 1f))
+            .setDuration(170L)
             .start()
 
         val wmParams = WindowManager.LayoutParams(
@@ -181,6 +196,39 @@ class FloatingVolumeStepperOverlay(
             registerVolumeReceiver()
             view.syncFromSystem(animated = false)
             resetDismissTimer()
+        }
+    }
+
+    private fun openSoundAndVibrationSettings() {
+        handler.removeCallbacks(delayedScrollRunnable)
+        val shizukuReady = prefs.shizukuModeEnabled && ShizukuHelper.hasPermission()
+        val intent = Intent(Settings.ACTION_SOUND_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!shizukuReady) {
+                putExtra(EXTRA_FRAGMENT_ARG_KEY, PREF_KEY_MEDIA_VOLUME)
+                putExtra(
+                    EXTRA_SHOW_FRAGMENT_ARGUMENTS,
+                    Bundle().apply { putString(EXTRA_FRAGMENT_ARG_KEY, PREF_KEY_MEDIA_VOLUME) },
+                )
+            }
+        }
+        val launched = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrElse {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            }.getOrDefault(false)
+        }
+        if (!launched) {
+            Toast.makeText(context, "Không thể mở cài đặt Âm thanh và rung", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (shizukuReady) {
+            handler.postDelayed(delayedScrollRunnable, 580L)
         }
     }
 
@@ -263,21 +311,23 @@ class FloatingVolumeStepperOverlay(
         private val vPadPx: Float,
         private val pillHeightPx: Float,
         private val gapPx: Float,
-        private val moreHeightPx: Float,
+        private val gearSizePx: Float,
         private val onOutsideTouch: () -> Unit,
-        private val onMoreClick: () -> Unit,
+        private val onSettingsClick: () -> Unit,
     ) : View(context) {
 
         private val density = resources.displayMetrics.density
         private val pillRect = RectF()
-        private val moreRect = RectF()
+        private val gearRect = RectF()
         private val clipPath = Path()
         private val speakerBody = RectF()
         private val speakerCone = Path()
+        private val gearDrawable: Drawable? =
+            ContextCompat.getDrawable(context, R.drawable.ic_settings_gear)?.mutate()
 
         private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.TRANSPARENT
-            setShadowLayer(8f * density, 0f, 2.5f * density, 0x33000000)
+            setShadowLayer(6.5f * density, 0f, 2.0f * density, 0x30000000)
         }
         private val glassBasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val glassInnerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -301,14 +351,14 @@ class FloatingVolumeStepperOverlay(
         private var estimatedStepUnits = 1f
         private var stepCalibrated = false
         private var isDragging = false
-        private var isPressingMore = false
-        private var isMoreHitActive = false
+        private var isPressingGear = false
+        private var isGearHitActive = false
 
         private var pillScaleX = 1f
         private var pillScaleY = 1f
-        private var moreScale = 1f
+        private var gearScale = 1f
         private var pillScaleAnimator: ValueAnimator? = null
-        private var moreScaleAnimator: ValueAnimator? = null
+        private var gearScaleAnimator: ValueAnimator? = null
         private var levelAnimator: ValueAnimator? = null
         private val easeOut = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
@@ -341,7 +391,7 @@ class FloatingVolumeStepperOverlay(
             systemGestureExclusionRects = listOf(Rect(0, 0, width, exBottom))
         }
 
-        fun isActivelyInteracting(): Boolean = isDragging || isPressingMore
+        fun isActivelyInteracting(): Boolean = isDragging || isPressingGear
 
         fun syncFromSystem(animated: Boolean) {
             if (isDragging) return
@@ -384,33 +434,35 @@ class FloatingVolumeStepperOverlay(
             }
         }
 
-        private fun animateMoreScale(target: Float, durationMs: Long) {
-            moreScaleAnimator?.cancel()
-            val start = moreScale
-            moreScaleAnimator = ValueAnimator.ofFloat(start, target).apply {
+        private fun animateGearScale(target: Float, durationMs: Long) {
+            gearScaleAnimator?.cancel()
+            val start = gearScale
+            gearScaleAnimator = ValueAnimator.ofFloat(start, target).apply {
                 duration = durationMs
                 interpolator = easeOut
                 addUpdateListener {
-                    moreScale = it.animatedValue as Float
+                    gearScale = it.animatedValue as Float
                     invalidate()
                 }
                 start()
             }
         }
 
-        private fun isInsideMoreHitArea(x: Float, y: Float): Boolean {
+        private fun isInsideGearHitArea(x: Float, y: Float): Boolean {
             val slop = 10f * density
-            val moreTop = vPadPx + pillHeightPx + gapPx
-            val moreBottom = moreTop + moreHeightPx
-            return x in (hPadPx - slop)..(width - hPadPx + slop) &&
-                y in (moreTop - gapPx * 0.55f)..(moreBottom + slop)
+            val cx = width * 0.5f
+            val halfW = gearSizePx * 0.5f + slop
+            val gearTop = vPadPx + pillHeightPx + gapPx
+            val gearBottom = gearTop + gearSizePx
+            return x in (cx - halfW)..(cx + halfW) &&
+                y in (gearTop - gapPx * 0.55f)..(gearBottom + slop)
         }
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_OUTSIDE -> {
-                    if (!isDragging && !isPressingMore) {
+                    if (!isDragging && !isPressingGear) {
                         onOutsideTouch()
                     }
                     return true
@@ -419,9 +471,9 @@ class FloatingVolumeStepperOverlay(
                     markInteracted()
                     val splitY = vPadPx + pillHeightPx + gapPx * 0.45f
                     if (event.y >= splitY) {
-                        isPressingMore = true
-                        isMoreHitActive = true
-                        animateMoreScale(0.90f, 80L)
+                        isPressingGear = true
+                        isGearHitActive = true
+                        animateGearScale(0.90f, 80L)
                         invalidate()
                         return true
                     }
@@ -440,12 +492,12 @@ class FloatingVolumeStepperOverlay(
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (isPressingMore) {
+                    if (isPressingGear) {
                         markInteracted()
-                        val inside = isInsideMoreHitArea(event.x, event.y)
-                        if (inside != isMoreHitActive) {
-                            isMoreHitActive = inside
-                            animateMoreScale(if (inside) 0.90f else 1f, 85L)
+                        val inside = isInsideGearHitArea(event.x, event.y)
+                        if (inside != isGearHitActive) {
+                            isGearHitActive = inside
+                            animateGearScale(if (inside) 0.90f else 1f, 85L)
                             invalidate()
                         }
                         return true
@@ -462,15 +514,15 @@ class FloatingVolumeStepperOverlay(
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (isPressingMore) {
-                        val trigger = isMoreHitActive && isInsideMoreHitArea(event.x, event.y)
-                        isPressingMore = false
-                        isMoreHitActive = false
-                        animateMoreScale(1f, 110L)
+                    if (isPressingGear) {
+                        val trigger = isGearHitActive && isInsideGearHitArea(event.x, event.y)
+                        isPressingGear = false
+                        isGearHitActive = false
+                        animateGearScale(1f, 110L)
                         invalidate()
                         if (trigger) {
                             triggerTickHaptic()
-                            onMoreClick()
+                            onSettingsClick()
                         } else {
                             resetDismissTimer()
                         }
@@ -487,10 +539,10 @@ class FloatingVolumeStepperOverlay(
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    if (isPressingMore) {
-                        isPressingMore = false
-                        isMoreHitActive = false
-                        animateMoreScale(1f, 110L)
+                    if (isPressingGear) {
+                        isPressingGear = false
+                        isGearHitActive = false
+                        animateGearScale(1f, 110L)
                         invalidate()
                         resetDismissTimer()
                         return true
@@ -553,11 +605,12 @@ class FloatingVolumeStepperOverlay(
                 width - hPadPx,
                 vPadPx + pillHeightPx,
             )
-            moreRect.set(
-                hPadPx,
+            val gearLeft = (width - gearSizePx) * 0.5f
+            gearRect.set(
+                gearLeft,
                 pillRect.bottom + gapPx,
-                width - hPadPx,
-                pillRect.bottom + gapPx + moreHeightPx,
+                gearLeft + gearSizePx,
+                pillRect.bottom + gapPx + gearSizePx,
             )
 
             // 1. Volume slider capsule
@@ -576,14 +629,14 @@ class FloatingVolumeStepperOverlay(
             drawColorOsSpeakerIcon(canvas, pillRect.centerX(), pillRect.bottom - 22f * density)
             canvas.restore()
 
-            // 2. ColorOS (...) button below the volume capsule
+            // 2. Circular frosted glass Settings gear button below the volume capsule
             canvas.save()
-            if (moreScale != 1f) {
-                canvas.scale(moreScale, moreScale, moreRect.centerX(), moreRect.centerY())
+            if (gearScale != 1f) {
+                canvas.scale(gearScale, gearScale, gearRect.centerX(), gearRect.centerY())
             }
-            val moreRadius = moreRect.height() * 0.5f
-            drawGlassCapsule(canvas, moreRect, moreRadius, pressedHighlight = isPressingMore && isMoreHitActive)
-            drawThreeDotsIcon(canvas, moreRect.centerX(), moreRect.centerY())
+            val gearRadius = gearRect.width() * 0.5f
+            drawGlassCapsule(canvas, gearRect, gearRadius, pressedHighlight = isPressingGear && isGearHitActive)
+            drawSettingsGearIcon(canvas, gearRect.centerX(), gearRect.centerY())
             canvas.restore()
         }
 
@@ -661,13 +714,18 @@ class FloatingVolumeStepperOverlay(
             canvas.restore()
         }
 
-        private fun drawThreeDotsIcon(canvas: Canvas, cx: Float, cy: Float) {
-            iconPaint.color = if (isDark) 0xEBFFFFFF.toInt() else 0xCC3C3C40.toInt()
-            val dotR = 2.05f * density
-            val spacing = 7.2f * density
-            canvas.drawCircle(cx - spacing, cy, dotR, iconPaint)
-            canvas.drawCircle(cx, cy, dotR, iconPaint)
-            canvas.drawCircle(cx + spacing, cy, dotR, iconPaint)
+        private fun drawSettingsGearIcon(canvas: Canvas, cx: Float, cy: Float) {
+            val drawable = gearDrawable ?: return
+            val fg = if (isDark) 0xEBFFFFFF.toInt() else 0xCC3C3C40.toInt()
+            val half = (9.5f * density).roundToInt()
+            drawable.setTint(fg)
+            drawable.setBounds(
+                (cx - half).roundToInt(),
+                (cy - half).roundToInt(),
+                (cx + half).roundToInt(),
+                (cy + half).roundToInt(),
+            )
+            drawable.draw(canvas)
         }
 
         private fun drawColorOsSpeakerIcon(canvas: Canvas, cx: Float, cy: Float) {
@@ -711,5 +769,8 @@ class FloatingVolumeStepperOverlay(
 
     companion object {
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
+        private const val EXTRA_SHOW_FRAGMENT_ARGUMENTS = ":settings:show_fragment_args"
+        private const val PREF_KEY_MEDIA_VOLUME = "media_volume"
     }
 }
