@@ -171,7 +171,7 @@ class EdgeGestureService : Service(), OverlayActionHost {
         prefs.unregisterListener(prefListener)
         quickToolsOverlay.dismiss()
         recentSwitcherOverlay.dismiss()
-        volumeStepperOverlay.dismiss()
+        volumeStepperOverlay.dismissAll()
         removeAllOverlays()
         actionExecutor.release()
         super.onDestroy()
